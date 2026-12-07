@@ -45,6 +45,11 @@ assert constitution.num_electrons == 10
 
 `Nuc(X, n=None, u=0)` installs a nucleus with `n` assigned electrons (default `Z(X)`), **not** a formal charge. `Con(i, j, ai, aj)` uses temporary nucleus addresses and contributes a direct connection if applicable; an inapplicable `Con` is a complete no-op. `Ele()` adds an unassigned electron.
 
+Both `Word.replay()` and `PracticalWord.replay()` accept `on_inapplicable`.
+The default (`"warn"`) reports a skipped operation and continues. Use
+`word.replay(on_inapplicable="error")` to stop at the first such operation,
+or `word.replay(on_inapplicable="silent")` when skipped operations are intentional.
+
 Constitutional equality is index-independent:
 
 ~~~python
@@ -55,7 +60,22 @@ b = Constitution.from_indexed(["H", "O", "H"], [(1, 0), (1, 2)], 10)
 assert a == b
 ~~~
 
-For any well-formed electron-allocation form `D`, `D.to_word(order=...)` constructs a replay witness. Supply an explicit sequence of the *same nuclei* when token-order reproducibility matters; omitting `order` gives a valid but not canonically indexed witness. `PracticalWord` supports finite macros and a terminal `End` operation for deterministic explicit-hydrogen completion. The [specification mapping](SPECIFICATION.md) records the exact v1.0 API and operation contracts.
+For any well-formed electron-allocation form `D`, `D.to_word(order=...)` constructs a replay witness. Supply an explicit sequence of the *same nuclei* when token-order reproducibility matters; omitting `order` gives a valid but not canonically indexed witness. `PracticalWord` supports finite macros and a terminal `End` operation for deterministic explicit-hydrogen completion. See the [specification mapping](SPECIFICATION.md) for the API and operation contracts.
+
+## Count and enumerate electron allocations
+
+From the repository root, count all well-formed allocations on a fixed constitution. For water, exchanging the two equivalent hydrogen nuclei identifies some indexed allocations with each other.
+
+~~~python
+from constructive_chemical_space import Constitution
+from extensions.enumeration import count_distinct_allocations, count_indexed_allocations
+
+water = Constitution.from_indexed(["O", "H", "H"], [(0, 1), (0, 2)], 10)
+assert count_indexed_allocations(water) == 19_448
+assert count_distinct_allocations(water) == 9_822
+~~~
+
+The extension can also enumerate individual allocations with optional Lewis constraints. The fluorescein monoanion example gives 4 distinct forms for the carboxylate tautomer and 10 for the phenolate tautomer under the stated rules. See the [enumeration guide](extensions/README.md) and the [worked fluorescein example](examples/enumeration/README.md).
 
 ## Molecular representations and visualization
 
@@ -88,7 +108,7 @@ The corrected v1.0.0 corpus was re-executed in [GitHub Actions run 38704002752](
 python -m pytest -q
 ~~~
 
-The test suite covers `tests/test_s1_formal.py` through `test_s4_practical.py`, RDKit conversion, visualization, all 84 S5 witnesses and saved-notebook provenance. CI runs S1–S4 core tests with Python **3.10, 3.11, 3.12**, plus the full regression suite on Python 3.11. The corrected v1.0.0 corpus was re-tested in [run 38704002752](https://github.com/sugakgroup/constructive-chemical-space/actions/runs/38704002752).
+The test suite covers S1–S4, replay diagnostics, allocation enumeration, RDKit conversion, visualization, all 84 S5 witnesses and saved-notebook provenance. CI runs S1–S4 core tests with Python **3.10, 3.11, 3.12**, plus the full regression suite on Python 3.11. The corrected v1.0.0 corpus was re-tested in [run 38704002752](https://github.com/sugakgroup/constructive-chemical-space/actions/runs/38704002752).
 
 CCS does not infer the connection graph from physical structure, rank electron-allocation forms, or define stereochemical, conformational, spin or topological identities. The [specification mapping](SPECIFICATION.md) states the supported API and boundaries.
 

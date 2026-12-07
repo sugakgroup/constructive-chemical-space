@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+from enum import Enum
 from math import ceil, hypot, cos, sin, pi
 from pathlib import Path
 import re
@@ -1228,6 +1229,28 @@ class Con(CoreToken):
 CoreTokenType = Nuc | Ele | Con
 
 
+class InapplicableOperationError(ValueError):
+    """Construction stopped at an inapplicable operation."""
+
+
+class InapplicableOperationWarning(UserWarning):
+    """An inapplicable construction operation was skipped."""
+
+
+class _NoOpMode(Enum):
+    ERROR = "error"
+    WARN = "warn"
+    SILENT = "silent"
+
+    def report(self, operation, reason: str, *, location: str = "") -> None:
+        if self is _NoOpMode.SILENT:
+            return
+        message = f"{location}{operation!r}: {reason}"
+        if self is _NoOpMode.ERROR:
+            raise InapplicableOperationError(message)
+        warnings.warn(message, InapplicableOperationWarning, stacklevel=3)
+
+
 @dataclass(frozen=True, slots=True)
 class ExecutionState:
     """Intrinsic form plus temporary construction metadata."""
@@ -1264,7 +1287,12 @@ class ExecutionState:
                 return self.reservations[k]
         raise RuntimeError("inconsistent address table")
 
-    def apply(self, token: CoreTokenType) -> "ExecutionState":
+    def apply(self, token: CoreTokenType, *, on_inapplicable: str = "warn") -> "ExecutionState":
+        return self._apply(token, _NoOpMode(on_inapplicable))
+
+    def _apply(
+        self, token: CoreTokenType, mode: _NoOpMode, step: int | None = None,
+    ) -> "ExecutionState":
         if isinstance(token, Nuc):
             nucleus = Nucleus(token.identity)
             nuclei = set(self.form.nuclei)
@@ -1296,17 +1324,29 @@ class ExecutionState:
             v = self.resolve_address(token.i)
             w = self.resolve_address(token.j)
 
-            # Inapplicable Con: the entire state, including addresses, is unchanged.
-            if v is None or w is None or v is w:
-                return self
+            if v is None or w is None:
+                address = token.i if v is None else token.j
+                reason = f"address {address} out of range (installed nuclei: {self.num_nuclei})"
+            elif v is w:
+                reason = "both addresses resolve to the same nucleus"
+            elif Connection(v, w) in self.form.connections:
+                reason = "connection already exists"
+            elif token.ai > (available := self.form.residual_electrons(v)):
+                reason = (
+                    f"insufficient residual electrons at address {token.i} "
+                    f"(requested {token.ai}, available {available})"
+                )
+            elif token.aj > (available := self.form.residual_electrons(w)):
+                reason = (
+                    f"insufficient residual electrons at address {token.j} "
+                    f"(requested {token.aj}, available {available})"
+                )
+            else:
+                reason = None
 
-            edge_key = Connection(v, w)
-            if edge_key in self.form.connections:
-                return self
-
-            if token.ai > self.form.residual_electrons(v):
-                return self
-            if token.aj > self.form.residual_electrons(w):
+            if reason is not None:
+                location = f"core token {step}: " if step is not None else ""
+                mode.report(token, reason, location=location)
                 return self
 
             new_allocs = set(self.form.allocated_connections)
@@ -1344,18 +1384,19 @@ class Word:
             raise TypeError("Word may contain only Nuc, Ele, and Con tokens")
         return Word(self.tokens + (token,))
 
-    def replay_state(self) -> ExecutionState:
+    def replay_state(self, *, on_inapplicable: str = "warn") -> ExecutionState:
+        mode = _NoOpMode(on_inapplicable)
         state = ExecutionState.empty()
-        for token in self.tokens:
-            state = state.apply(token)
+        for step, token in enumerate(self.tokens, start=1):
+            state = state._apply(token, mode, step)
         return state
 
-    def replay(self) -> ElectronAllocation:
+    def replay(self, *, on_inapplicable: str = "warn") -> ElectronAllocation:
         # Temporary address table and u metadata are forgotten here.
-        return self.replay_state().form
+        return self.replay_state(on_inapplicable=on_inapplicable).form
 
-    def to_constitution(self) -> Constitution:
-        return self.replay().to_constitution()
+    def to_constitution(self, *, on_inapplicable: str = "warn") -> Constitution:
+        return self.replay(on_inapplicable=on_inapplicable).to_constitution()
 
     def to_rdkit_mol(self, **kwargs):
         return self.replay().to_rdkit_mol(**kwargs)
@@ -1465,6 +1506,13 @@ def completion_plan(state: ExecutionState) -> tuple[CompletionInfo, ...]:
         )
 
     return tuple(result)
+
+
+def _completion_tokens(state: ExecutionState) -> Iterator[CoreTokenType]:
+    for info in completion_plan(state):
+        for _ in range(info.h):
+            yield Nuc("H")
+            yield Con(info.address, -1, 1, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -1583,6 +1631,12 @@ class Macro:
         return MacroCall(self, tuple(arguments))
 
     def expand(self, arguments: Sequence[int], pre_invocation_nuclei: int) -> tuple[CoreTokenType, ...]:
+        return self._expand(arguments, pre_invocation_nuclei, _NoOpMode.SILENT)
+
+    def _expand(
+        self, arguments: Sequence[int], pre_invocation_nuclei: int,
+        mode: _NoOpMode, item_number: int | None = None,
+    ) -> tuple[CoreTokenType, ...]:
         if len(arguments) != self.num_args:
             raise ValueError("wrong number of macro arguments")
         if not _is_nonnegative_int(pre_invocation_nuclei):
@@ -1591,8 +1645,15 @@ class Macro:
             raise ValueError("macro arguments must be nonnegative integer addresses")
 
         # An out-of-range external address makes the invocation contribute no tokens.
-        if any(k >= pre_invocation_nuclei for k in arguments):
-            return ()
+        for address in arguments:
+            if address >= pre_invocation_nuclei:
+                location = f"practical item {item_number}: " if item_number is not None else ""
+                mode.report(
+                    MacroCall(self, tuple(arguments)),
+                    f"external address {address} out of range (installed nuclei: {pre_invocation_nuclei})",
+                    location=location,
+                )
+                return ()
 
         def resolve(endpoint: MacroEndpoint) -> int:
             if isinstance(endpoint, Arg):
@@ -1653,55 +1714,56 @@ class PracticalWord:
     def has_end(self) -> bool:
         return any(isinstance(item, End) for item in self.items)
 
-    def _effective_prefix(self) -> tuple[tuple[CoreTokenType, ...], ExecutionState, bool]:
+    def _effective_prefix(
+        self, mode: _NoOpMode,
+    ) -> tuple[tuple[CoreTokenType, ...], ExecutionState, bool]:
         state = ExecutionState.empty()
         tokens: list[CoreTokenType] = []
 
-        for item in self.items:
+        for number, item in enumerate(self.items, start=1):
             if isinstance(item, End):
                 return tuple(tokens), state, True
 
             if isinstance(item, MacroCall):
-                expanded = item.macro.expand(item.arguments, state.num_nuclei)
-                for token in expanded:
-                    tokens.append(token)
-                    state = state.apply(token)
-                continue
-
-            # ordinary core token
-            tokens.append(item)
-            state = state.apply(item)
+                expanded = item.macro._expand(item.arguments, state.num_nuclei, mode, number)
+            else:
+                expanded = (item,)
+            for token in expanded:
+                tokens.append(token)
+                state = state._apply(token, mode, len(tokens))
 
         return tuple(tokens), state, False
 
-    def pre_end_state(self) -> ExecutionState:
+    def pre_end_state(self, *, on_inapplicable: str = "warn") -> ExecutionState:
         """State immediately before the first End, or after all items if no End occurs."""
-        return self._effective_prefix()[1]
+        return self._effective_prefix(_NoOpMode(on_inapplicable))[1]
 
-    def completion_plan(self) -> tuple[CompletionInfo, ...]:
+    def completion_plan(self, *, on_inapplicable: str = "warn") -> tuple[CompletionInfo, ...]:
         """Hypothetical/actual End plan for the current effective prefix."""
-        return completion_plan(self.pre_end_state())
+        return completion_plan(self.pre_end_state(on_inapplicable=on_inapplicable))
 
-    def completion_counts(self) -> tuple[int, ...]:
-        return tuple(info.h for info in self.completion_plan())
+    def completion_counts(self, *, on_inapplicable: str = "warn") -> tuple[int, ...]:
+        return tuple(info.h for info in self.completion_plan(on_inapplicable=on_inapplicable))
 
-    def expand(self) -> Word:
-        prefix, state, has_end = self._effective_prefix()
+    def expand(self, *, on_inapplicable: str = "warn") -> Word:
+        prefix, state, has_end = self._effective_prefix(_NoOpMode(on_inapplicable))
         if not has_end:
             return Word(prefix)
+        return Word((*prefix, *_completion_tokens(state)))
 
-        tokens: list[CoreTokenType] = list(prefix)
-        for info in completion_plan(state):
-            for _ in range(info.h):
-                tokens.append(Nuc("H"))
-                tokens.append(Con(info.address, -1, 1, 1))
-        return Word(tokens)
+    def replay_state(self, *, on_inapplicable: str = "warn") -> ExecutionState:
+        mode = _NoOpMode(on_inapplicable)
+        prefix, state, has_end = self._effective_prefix(mode)
+        if has_end:
+            for step, token in enumerate(_completion_tokens(state), start=len(prefix) + 1):
+                state = state._apply(token, mode, step)
+        return state
 
-    def replay(self) -> ElectronAllocation:
-        return self.expand().replay()
+    def replay(self, *, on_inapplicable: str = "warn") -> ElectronAllocation:
+        return self.replay_state(on_inapplicable=on_inapplicable).form
 
-    def to_constitution(self) -> Constitution:
-        return self.replay().to_constitution()
+    def to_constitution(self, *, on_inapplicable: str = "warn") -> Constitution:
+        return self.replay(on_inapplicable=on_inapplicable).to_constitution()
 
     def to_rdkit_mol(self, **kwargs):
         return self.replay().to_rdkit_mol(**kwargs)
@@ -1850,10 +1912,7 @@ def _visual_source(obj, *, view: str = "auto", order=None):
         raise ValueError("view must be 'auto', 'constitution', or 'allocation'")
 
     if isinstance(obj, (Word, PracticalWord)):
-        state = (
-            obj.replay_state() if isinstance(obj, Word)
-            else obj.expand().replay_state()
-        )
+        state = obj.replay_state()
         source = state.form
         default_order = state.address_table
     elif isinstance(obj, ElectronAllocation):

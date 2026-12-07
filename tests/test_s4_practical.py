@@ -1,4 +1,11 @@
-from constructive_chemical_space import Arg, Con, End, Macro, MacroCon, Nuc, PracticalWord
+import warnings
+
+import pytest
+
+from constructive_chemical_space import (
+    Arg, Con, End, InapplicableOperationError, InapplicableOperationWarning,
+    Macro, MacroCon, Nuc, PracticalWord, Word,
+)
 
 
 def element_count(m, symbol):
@@ -60,7 +67,8 @@ def test_invalid_macro_argument_makes_entire_invocation_noop():
         num_args=1,
         body=[Nuc("C"), MacroCon(Arg(0), -1, 1, 1)],
     )
-    m = PracticalWord([Nuc("C"), add_c(5), End()]).to_constitution()
+    with pytest.warns(InapplicableOperationWarning, match="external address 5"):
+        m = PracticalWord([Nuc("C"), add_c(5), End()]).to_constitution()
     assert element_count(m, "C") == 1
 
 
@@ -83,7 +91,7 @@ def test_gly_macro_matches_s4_5_one_residue_completion():
         Nuc("O"),
         Con(-2, -1, 1, 1),
         End(),
-    ]).to_constitution()
+    ]).to_constitution(on_inapplicable="silent")
     assert {x: element_count(m, x) for x in ("C", "H", "N", "O")} == {
         "C": 2,
         "H": 5,
@@ -107,7 +115,7 @@ def test_gly_macro_multiresidue_compositions_follow_s4_5():
             [gly() for _ in range(r)] +
             [Nuc("O"), Con(-2, -1, 1, 1), End()]
         )
-        m = p.to_constitution()
+        m = p.to_constitution(on_inapplicable="silent")
         assert {x: element_count(m, x) for x in ("C", "H", "N", "O")} == {
             "C": 2 * r, "H": 3 * r + 2, "N": r, "O": r + 1,
         }
@@ -146,8 +154,6 @@ def test_end_eligibility_b_u_and_e_boundaries():
 
 
 def test_macro_external_arguments_valid_and_invalid():
-    import pytest
-
     attach = Macro(
         "attach", num_args=1,
         body=[Nuc("H"), MacroCon(Arg(0), -1, 1, 1)],
@@ -155,7 +161,8 @@ def test_macro_external_arguments_valid_and_invalid():
     valid = PracticalWord([Nuc("O"), attach(0)]).to_constitution()
     assert len(valid.nuclei) == 2 and len(valid.connections) == 1
 
-    out_of_range = PracticalWord([Nuc("O"), attach(1)]).to_constitution()
+    with pytest.warns(InapplicableOperationWarning, match="external address 1"):
+        out_of_range = PracticalWord([Nuc("O"), attach(1)]).to_constitution()
     assert len(out_of_range.nuclei) == 1
     assert len(out_of_range.connections) == 0
 
@@ -227,3 +234,26 @@ def test_zero_allocation_edge_occupies_one_completion_position():
     ])
     info = p.completion_plan()[0]
     assert (info.B, info.T, info.E, info.L, info.h) == (0, 1, 4, 3, 2)
+
+
+def test_practical_replay_reports_failures_once_in_execution_order():
+    join = Macro("join", [Con(-1, -1, 0, 0)])
+    attach = Macro("attach", [Nuc("O")], num_args=1)
+    word = PracticalWord([Nuc("O"), join(), attach(5), End(), join()])
+    water = Word([Nuc("O"), Nuc("H"), Con(0, 1, 1, 1), Nuc("H"), Con(0, 2, 1, 1)])
+    with pytest.warns(InapplicableOperationWarning) as caught:
+        assert word.replay() == water.replay()
+    messages = [str(w.message) for w in caught]
+    assert len(messages) == 2
+    assert "core token 2" in messages[0] and "same nucleus" in messages[0]
+    assert "practical item 3" in messages[1] and "external address 5" in messages[1]
+    with pytest.raises(InapplicableOperationError, match="core token 2"):
+        word.replay(on_inapplicable="error")
+    with pytest.raises(InapplicableOperationError, match="external address 5"):
+        PracticalWord([attach(5)]).replay(on_inapplicable="error")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert word.replay(on_inapplicable="silent") == water.replay()
+        empty = Macro("empty", [])
+        suffix = PracticalWord([Nuc("O"), empty(), End(), join(), attach(5)])
+        assert suffix.replay(on_inapplicable="error") == water.replay()

@@ -40,6 +40,14 @@ The public core tokens are:
 
 `Word.replay()` performs deterministic left-to-right replay. `Con` address resolution follows the SI definition for nonnegative and negative relative addresses. Every failed applicability check makes the entire `Con` a no-op.
 
+Release v1.0.0 silently skips inapplicable operations. In the current checkout,
+the keyword-only replay option `on_inapplicable` takes
+`"error"` (raise `InapplicableOperationError` at the first failure), `"warn"`
+(default, issue `InapplicableOperationWarning` and continue), or `"silent"`
+(continue quietly). Both continuing modes retain the entire pre-token state.
+Diagnostics identify the one-based core token position and the failed condition.
+Malformed tokens still raise their existing input-validation exceptions.
+
 ## S3 — Constructive coverage helpers
 
 `ElectronAllocation.to_word(order=...)` implements the exact S5 word convention relative to one explicit temporary enumeration: Nuc in enumeration order, `n_empty` Ele tokens, and lexicographically ordered Con tokens with `i < j`, with endpoint allocations aligned to ascending addresses. The resulting Replay is intrinsically equal to the input form. Omitting `order` chooses an arbitrary enumeration that is valid for S3.2 but not promised to reproduce identical token sequences across runs.
@@ -66,7 +74,7 @@ The automatic H-completion domain in S4 is the set of nuclear identities whose u
 
 ### Macros
 
-`Macro` is a finite abbreviation of ordinary core tokens. External macro arguments are nonnegative addresses of nuclei present before invocation. `Arg(k)` represents such an argument inside a macro body; literal nonnegative addresses are not allowed in the body, while negative relative addresses are allowed. An invocation with any invalid external argument contributes zero tokens.
+`Macro` is a finite abbreviation of ordinary core tokens. External macro arguments are nonnegative addresses of nuclei present before invocation. `Arg(k)` represents such an argument inside a macro body; literal nonnegative addresses are not allowed in the body, while negative relative addresses are allowed. An invocation with any invalid external argument contributes zero tokens. During practical replay, an out-of-range external address uses the same `on_inapplicable` option and reports the one-based practical item position. Core token positions count the expanded prefix. Items after the first `End` are never executed. Standalone `Macro.expand()` performs only the formal expansion.
 
 ### SearchProfile
 
