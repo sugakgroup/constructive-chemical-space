@@ -1,6 +1,6 @@
-# CCS v1.0 specification mapping
+# CCS specification mapping
 
-This document maps the **v1.0 reference implementation** to Supporting Information Sections S1–S4 of *Defining Chemical Space Constructively*, which remain the authoritative formal definitions.
+This document maps the reference implementation to the revised Supporting Information Sections S1–S4 of *Defining Chemical Space Constructively*, which give the authoritative formal definitions.
 
 ## S1 — Scope and formal objects
 
@@ -45,8 +45,22 @@ the keyword-only replay option `on_inapplicable` takes
 `"error"` (raise `InapplicableOperationError` at the first failure), `"warn"`
 (default, issue `InapplicableOperationWarning` and continue), or `"silent"`
 (continue quietly). Both continuing modes retain the entire pre-token state.
-Diagnostics identify the one-based core token position and the failed condition.
+Diagnostics identify the one-based token position and the failed condition.
 Malformed tokens still raise their existing input-validation exceptions.
+
+### Extended construction words (S2.6)
+
+`ExtendedWord(tokens=())` replays core tokens and the five edit tokens below from the empty state. `append(token)` returns a new extended word. Before each token, `m` equals the number of `Nuc` tokens processed so far. The active address set `A` contains the addresses of the surviving nuclei. A nonnegative reference `i` resolves at address `i`, and a negative reference resolves at `m + i`, provided the address belongs to `A`. A new nucleus receives address `m` and increments `m`. In particular, `-1` can refer to a removed nucleus's address and fail to resolve.
+
+| Token | Effect when applicable |
+| --- | --- |
+| `Rem(i)` | Removes an isolated nucleus with its assigned electrons, address entry and hydrogen reservation. The pool and `m` keep their values. |
+| `Sub()` | Removes one electron from a nonempty unassigned pool. |
+| `Del(i, j)` | Removes the existing connection, returning each endpoint's allocation to that nucleus's residual electrons. |
+| `Trf(p, q, k)` | Moves `k` electrons between distinct resolved locations. `None` denotes the pool. A nuclear source supplies residual electrons only. The source must have at least `k` available, and a transfer preserves the total electron count. |
+| `Adj(i, j, ai, aj)` | Replaces both allocations on an existing connection. Each endpoint can use its residual electrons plus its previous allocation on this edge. Setting both allocations to zero retains the connection. |
+
+All references and budgets are evaluated before the operation. An inapplicable token leaves the entire state intact under the continuing replay modes. Extended replay accepts the same `on_inapplicable` modes as core replay. `replay_state()` retains the execution metadata, `replay()` returns the final allocation, and `to_constitution()` gives its quotient.
 
 ## S3 — Constructive coverage helpers
 
@@ -55,6 +69,8 @@ Malformed tokens still raise their existing input-validation exceptions.
 `Constitution.all_unassigned_form()` implements the all-unassigned reference lift used to prove that every constitution has at least one well-formed form.
 
 These methods are constructive helpers; they do not define unique serializations or preferred electronic descriptions. S5 `W(D)` is deterministic **for a fixed display enumeration**, not a canonical numbering of an intrinsic object.
+
+S3.5 gives the same coverage for extended words. Their core-only sequences replay identically to `Word`. Forms with the same constitution can be connected by a suffix of `Trf` and `Adj` operations using the active addresses after the prefix.
 
 ## S4 — Practical molecular construction
 
@@ -103,7 +119,7 @@ of Constitution, ElectronAllocation, construction words, or replay. The
 package initializer only reexports public names.
 
 The supported display and export methods for `Constitution`,
-`ElectronAllocation`, `Word`, and `PracticalWord` are:
+`ElectronAllocation`, `Word`, `ExtendedWord`, and `PracticalWord` are:
 `show(**kwargs)` (IPython SVG display), `to_svg(**kwargs)` (SVG string),
 `to_png(**kwargs)` (PNG bytes), and `save(path, **kwargs)` (SVG or PNG).
 The optional exception `CCSVisualizationError` identifies failures of
@@ -134,8 +150,8 @@ accounting count and does **not** claim a particular spin state or a physically
 unique lone-pair interpretation. H and nuclei outside that p-block range
 receive no residual valence dots by default. The visualization input is immutable
 and does not acquire any display indices; caller-provided `order` is used
-only for reproducible depiction. Word-based displays use replay order by
-default. SVG generation requires RDKit and NetworkX for planarity testing; PNG
+only for reproducible depiction. Word-based displays order the surviving nuclei by
+issued address by default. SVG generation requires RDKit and NetworkX for planarity testing; PNG
 also requires Pillow, and `show()` additionally requires IPython. The 2D
 coordinate candidates are generated from direct nuclear connections alone,
 independently of endpoint-allocation drawing styles. RDKit and CoordGen are
@@ -150,7 +166,7 @@ example**, and no physical 3D geometry is inferred. Negative auxiliary q
 signs are SVG `line` strokes, not Unicode minus characters, ensuring
 IPython cannot convert them into escaped byte text in saved notebooks.
 
-## Stable v1.0 top-level imports
+## Public top-level imports
 
 The supported top-level names are exactly those listed in `constructive_chemical_space.__all__`:
 
@@ -165,7 +181,10 @@ The supported top-level names are exactly those listed in `constructive_chemical
 - `Ele`
 - `Con`
 - `Word`
+- `Rem`, `Sub`, `Del`, `Trf`, `Adj`
+- `ExtendedWord`
 - `End`
+- `InapplicableOperationError`, `InapplicableOperationWarning`
 - `Arg`
 - `MacroCon`
 - `Macro`
@@ -176,7 +195,7 @@ The supported top-level names are exactly those listed in `constructive_chemical
 
 Internal helpers, execution-state classes, and module paths are not part of the v1.0 compatibility promise.
 
-### Stable v1.0 entry points
+### Public entry points
 
 The principal stable constructors and methods are:
 
@@ -185,6 +204,8 @@ The principal stable constructors and methods are:
 - Deprecated compatibility: `ElectronAllocation.formal_charge(nucleus)` (returns `assignment_imbalance()` and emits `DeprecationWarning`)
 - `ElectronAllocation.to_rdkit_mol(...)`, `ElectronAllocation.to_smiles(...)`
 - `Word.replay()`, `Word.replay_state()`, `Word.to_constitution()`
+- `ExtendedWord.append(token)`, `ExtendedWord.replay_state()`, `ExtendedWord.replay()`, `ExtendedWord.to_constitution()`
+- `ExtendedWord.to_rdkit_mol(...)`, `ExtendedWord.to_smiles(...)`
 - `PracticalWord.pre_end_state()`, `PracticalWord.completion_plan()`, `PracticalWord.completion_counts()`
 - `PracticalWord.expand()`, `PracticalWord.replay()`, `PracticalWord.to_constitution()`
 - `PracticalWord.to_rdkit_mol(...)`, `PracticalWord.to_smiles(...)`

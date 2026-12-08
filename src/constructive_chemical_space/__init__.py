@@ -1,19 +1,22 @@
 """Constructive Chemical Space (CCS) reference implementation.
 
-The names exported here define the public v1.0 API surface. Internal module
+The names exported here define the public API. Internal module
 organization may change without changing these imports.
 """
 
 from .ccs import (
+    Adj,
     AllocatedConnection,
     Arg,
     Con,
     Connection,
     CCSVisualizationError,
     Constitution,
+    Del,
     Ele,
     ElectronAllocation,
     End,
+    ExtendedWord,
     InapplicableOperationError,
     InapplicableOperationWarning,
     Macro,
@@ -24,7 +27,10 @@ from .ccs import (
     Nucleus,
     PracticalWord,
     RDKitConversionError,
+    Rem,
     SearchProfile,
+    Sub,
+    Trf,
     Word,
 )
 
@@ -41,7 +47,13 @@ __all__ = [
     "Nuc",
     "Ele",
     "Con",
+    "Rem",
+    "Sub",
+    "Del",
+    "Trf",
+    "Adj",
     "Word",
+    "ExtendedWord",
     "End",
     "InapplicableOperationError",
     "InapplicableOperationWarning",

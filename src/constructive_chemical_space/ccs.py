@@ -6,7 +6,7 @@ Constructive Chemical Space (CCS).
 Implemented layers
 ------------------
 S1. Intrinsic, index-independent CCS constitutions and electron-allocation forms.
-S2. Core construction tokens Nuc / Ele / Con and total left-to-right replay.
+S2. Core and extended construction words and total left-to-right replay.
 S3. Exact construction witnesses and the all-unassigned reference lift.
 S4. Terminal End completion, explicit-H core expansion, finite macros,
     and optional search-policy filtering.
@@ -29,7 +29,7 @@ from pathlib import Path
 import re
 from types import MappingProxyType
 import warnings
-from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Generic, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 
 # ---------------------------------------------------------------------------
@@ -1229,6 +1229,84 @@ class Con(CoreToken):
 CoreTokenType = Nuc | Ele | Con
 
 
+@dataclass(frozen=True, slots=True)
+class Rem:
+    """Remove an isolated nucleus and its assigned electrons."""
+
+    i: int
+
+    def __post_init__(self) -> None:
+        if not _is_int(self.i):
+            raise TypeError("Rem address i must be an integer")
+
+    def __repr__(self) -> str:
+        return f"Rem({self.i})"
+
+
+@dataclass(frozen=True, slots=True)
+class Sub:
+    """Subtract one unassigned electron."""
+
+    def __repr__(self) -> str:
+        return "Sub"
+
+
+@dataclass(frozen=True, slots=True)
+class Del:
+    """Delete a connection and release both endpoint allocations."""
+
+    i: int
+    j: int
+
+    def __post_init__(self) -> None:
+        if not _is_int(self.i) or not _is_int(self.j):
+            raise TypeError("Del addresses i and j must be integers")
+
+    def __repr__(self) -> str:
+        return f"Del({self.i}, {self.j})"
+
+
+@dataclass(frozen=True, slots=True)
+class Trf:
+    """Transfer k electrons from p to q. None designates the unassigned pool."""
+
+    p: int | None
+    q: int | None
+    k: int
+
+    def __post_init__(self) -> None:
+        for endpoint in (self.p, self.q):
+            if endpoint is not None and not _is_int(endpoint):
+                raise TypeError("Trf endpoints must be integer addresses or None")
+        if not _is_nonnegative_int(self.k):
+            raise ValueError("Trf electron count must be a nonnegative integer")
+
+    def __repr__(self) -> str:
+        return f"Trf({self.p}, {self.q}; {self.k})"
+
+
+@dataclass(frozen=True, slots=True)
+class Adj:
+    """Replace both endpoint allocations on an existing connection."""
+
+    i: int
+    j: int
+    ai: int
+    aj: int
+
+    def __post_init__(self) -> None:
+        if not _is_int(self.i) or not _is_int(self.j):
+            raise TypeError("Adj addresses i and j must be integers")
+        if not _is_nonnegative_int(self.ai) or not _is_nonnegative_int(self.aj):
+            raise ValueError("Adj endpoint allocations must be nonnegative integers")
+
+    def __repr__(self) -> str:
+        return f"Adj({self.i}, {self.j}; {self.ai}, {self.aj})"
+
+
+ExtendedTokenType = CoreTokenType | Rem | Sub | Del | Trf | Adj
+
+
 class InapplicableOperationError(ValueError):
     """Construction stopped at an inapplicable operation."""
 
@@ -1253,46 +1331,74 @@ class _NoOpMode(Enum):
 
 @dataclass(frozen=True, slots=True)
 class ExecutionState:
-    """Intrinsic form plus temporary construction metadata."""
+    """Intrinsic form and issued address slots. Removal leaves an empty slot."""
 
     form: ElectronAllocation
-    address_table: tuple[Nucleus, ...]
-    reservations: tuple[int, ...]
+    address_table: tuple[Nucleus | None, ...]
+    reservations: tuple[int | None, ...]
 
     @classmethod
     def empty(cls) -> "ExecutionState":
         return cls(ElectronAllocation.empty(), (), ())
 
     @property
-    def num_nuclei(self) -> int:
+    def m(self) -> int:
+        """Number of Nuc tokens processed, also the next address to issue."""
         return len(self.address_table)
+
+    @property
+    def num_nuclei(self) -> int:
+        return len(self.form.nuclei)
+
+    def iter_addressed_nuclei(self) -> Iterator[tuple[int, Nucleus]]:
+        for address, nucleus in enumerate(self.address_table):
+            if nucleus is not None:
+                yield address, nucleus
 
     def resolve_address(self, address: int) -> Nucleus | None:
         if not _is_int(address):
             raise TypeError("address must be an integer")
-        m = self.num_nuclei
-        if 0 <= address < m:
+        if -self.m <= address < self.m:
+            # Negative tuple indices are relative to all issued slots, including holes.
             return self.address_table[address]
-        if -m <= address < 0:
-            return self.address_table[m + address]
         return None
 
     def reservation_at(self, address: int) -> int:
-        nucleus = self.resolve_address(address)
-        if nucleus is None:
+        if self.resolve_address(address) is None:
             raise KeyError("address does not resolve")
-        # address_table is injective
-        for k, v in enumerate(self.address_table):
-            if v is nucleus:
-                return self.reservations[k]
-        raise RuntimeError("inconsistent address table")
+        reservation = self.reservations[address]
+        assert reservation is not None
+        return reservation
 
-    def apply(self, token: CoreTokenType, *, on_inapplicable: str = "warn") -> "ExecutionState":
-        return self._apply(token, _NoOpMode(on_inapplicable))
+    def _require_address(self, address: int) -> Nucleus:
+        nucleus = self.resolve_address(address)
+        if nucleus is not None:
+            return nucleus
+        if -self.m <= address < self.m:
+            raise InapplicableOperationError(f"address {address} refers to a removed nucleus")
+        counts = f"installed nuclei: {self.m}"
+        if self.num_nuclei != self.m:
+            counts = f"issued addresses: {self.m}, current nuclei: {self.num_nuclei}"
+        raise InapplicableOperationError(f"address {address} out of range ({counts})")
+
+    def apply(self, token: ExtendedTokenType, *, on_inapplicable: str = "warn") -> "ExecutionState":
+        return self._apply(token, _NoOpMode(on_inapplicable), alphabet="extended")
 
     def _apply(
-        self, token: CoreTokenType, mode: _NoOpMode, step: int | None = None,
+        self, token: ExtendedTokenType, mode: _NoOpMode, step: int | None = None,
+        alphabet: str = "core",
     ) -> "ExecutionState":
+        if alphabet == "core" and not isinstance(token, CoreTokenType):
+            raise TypeError(f"not a core token: {token!r}")
+        try:
+            return self._transition(token)
+        except InapplicableOperationError as exc:
+            reason = str(exc)
+        location = f"{alphabet} token {step}: " if step is not None else ""
+        mode.report(token, reason, location=location)
+        return self
+
+    def _transition(self, token: ExtendedTokenType) -> "ExecutionState":
         if isinstance(token, Nuc):
             nucleus = Nucleus(token.identity)
             nuclei = set(self.form.nuclei)
@@ -1311,84 +1417,116 @@ class ExecutionState:
                 self.reservations + (token.u,),
             )
 
-        if isinstance(token, Ele):
+        if isinstance(token, (Ele, Sub)):
+            unassigned = self.form.num_unassigned_electrons
+            if isinstance(token, Sub) and unassigned == 0:
+                raise InapplicableOperationError("the unassigned-electron pool is empty")
             new_form = ElectronAllocation(
                 self.form.collection,
                 self.form.assigned_mapping(),
                 self.form.allocated_connections,
-                self.form.num_unassigned_electrons + 1,
+                unassigned + (1 if isinstance(token, Ele) else -1),
             )
             return ExecutionState(new_form, self.address_table, self.reservations)
 
-        if isinstance(token, Con):
-            v = self.resolve_address(token.i)
-            w = self.resolve_address(token.j)
-
-            if v is None or w is None:
-                address = token.i if v is None else token.j
-                reason = f"address {address} out of range (installed nuclei: {self.num_nuclei})"
-            elif v is w:
-                reason = "both addresses resolve to the same nucleus"
-            elif Connection(v, w) in self.form.connections:
-                reason = "connection already exists"
-            elif token.ai > (available := self.form.residual_electrons(v)):
-                reason = (
-                    f"insufficient residual electrons at address {token.i} "
-                    f"(requested {token.ai}, available {available})"
-                )
-            elif token.aj > (available := self.form.residual_electrons(w)):
-                reason = (
-                    f"insufficient residual electrons at address {token.j} "
-                    f"(requested {token.aj}, available {available})"
-                )
-            else:
-                reason = None
-
-            if reason is not None:
-                location = f"core token {step}: " if step is not None else ""
-                mode.report(token, reason, location=location)
-                return self
-
-            new_allocs = set(self.form.allocated_connections)
-            new_allocs.add(AllocatedConnection(v, w, token.ai, token.aj))
+        if isinstance(token, Rem):
+            nucleus = self._require_address(token.i)
+            if any(edge.connection.contains(nucleus) for edge in self.form.allocated_connections):
+                raise InapplicableOperationError(f"nucleus at address {token.i} has incident connections")
+            assigned = self.form.assigned_mapping()
+            del assigned[nucleus]
             new_form = ElectronAllocation(
-                self.form.collection,
-                self.form.assigned_mapping(),
-                new_allocs,
+                self.form.nuclei - {nucleus}, assigned, self.form.allocated_connections,
                 self.form.num_unassigned_electrons,
             )
-            return ExecutionState(new_form, self.address_table, self.reservations)
+            addresses = list(self.address_table)
+            reservations = list(self.reservations)
+            addresses[token.i] = None
+            reservations[token.i] = None
+            return ExecutionState(new_form, tuple(addresses), tuple(reservations))
 
-        raise TypeError(f"not a core token: {token!r}")
+        if isinstance(token, Trf):
+            return self._transfer(token)
+        if isinstance(token, (Con, Del, Adj)):
+            return self._change_connection(token)
+        raise TypeError(f"not a construction token: {token!r}")
+
+    def _transfer(self, token: Trf) -> "ExecutionState":
+        source = None if token.p is None else self._require_address(token.p)
+        destination = None if token.q is None else self._require_address(token.q)
+        if source is destination:
+            raise InapplicableOperationError("transfer source and destination must be distinct")
+        unassigned = self.form.num_unassigned_electrons
+        available = unassigned if source is None else self.form.residual_electrons(source)
+        if token.k > available:
+            raise InapplicableOperationError(
+                f"insufficient electrons at transfer source (requested {token.k}, available {available})"
+            )
+        assigned = self.form.assigned_mapping()
+        if source is None:
+            unassigned -= token.k
+        else:
+            assigned[source] -= token.k
+        if destination is None:
+            unassigned += token.k
+        else:
+            assigned[destination] += token.k
+        new_form = ElectronAllocation(
+            self.form.collection, assigned, self.form.allocated_connections, unassigned,
+        )
+        return ExecutionState(new_form, self.address_table, self.reservations)
+
+    def _change_connection(self, token: Con | Del | Adj) -> "ExecutionState":
+        v = self._require_address(token.i)
+        w = self._require_address(token.j)
+        if v is w:
+            raise InapplicableOperationError("both addresses resolve to the same nucleus")
+        old = self.form.allocation_on(v, w)
+        if isinstance(token, Con) and old is not None:
+            raise InapplicableOperationError("connection already exists")
+        if not isinstance(token, Con) and old is None:
+            raise InapplicableOperationError("connection does not exist")
+
+        edges = set(self.form.allocated_connections)
+        if old is not None:
+            edges.remove(old)
+        if isinstance(token, (Con, Adj)):
+            for address, nucleus, count in ((token.i, v, token.ai), (token.j, w, token.aj)):
+                available = self.form.residual_electrons(nucleus)
+                if old is not None:
+                    available += old.allocation_for(nucleus)
+                if count > available:
+                    budget = "residual electrons" if old is None else "available electrons"
+                    raise InapplicableOperationError(
+                        f"insufficient {budget} at address {address} "
+                        f"(requested {count}, available {available})"
+                    )
+            edges.add(AllocatedConnection(v, w, token.ai, token.aj))
+        new_form = ElectronAllocation(
+            self.form.collection, self.form.assigned_mapping(), edges, self.form.num_unassigned_electrons,
+        )
+        return ExecutionState(new_form, self.address_table, self.reservations)
 
 
-class Word:
-    """A finite word over the core alphabet A."""
+_Token = TypeVar("_Token", bound=ExtendedTokenType)
 
+
+class _ConstructionWord(Generic[_Token]):
     __slots__ = ("tokens",)
+    tokens: tuple[_Token, ...]
+    _alphabet: str
 
-    def __init__(self, tokens: Iterable[CoreTokenType] = ()) -> None:
-        tokens = tuple(tokens)
-        if not all(isinstance(t, (Nuc, Ele, Con)) for t in tokens):
-            raise TypeError("Word may contain only Nuc, Ele, and Con tokens")
-        self.tokens = tokens
-
-    def __iter__(self) -> Iterator[CoreTokenType]:
+    def __iter__(self) -> Iterator[_Token]:
         return iter(self.tokens)
 
     def __len__(self) -> int:
         return len(self.tokens)
 
-    def append(self, token: CoreTokenType) -> "Word":
-        if not isinstance(token, (Nuc, Ele, Con)):
-            raise TypeError("Word may contain only Nuc, Ele, and Con tokens")
-        return Word(self.tokens + (token,))
-
     def replay_state(self, *, on_inapplicable: str = "warn") -> ExecutionState:
         mode = _NoOpMode(on_inapplicable)
         state = ExecutionState.empty()
         for step, token in enumerate(self.tokens, start=1):
-            state = state._apply(token, mode, step)
+            state = state._apply(token, mode, step, self._alphabet)
         return state
 
     def replay(self, *, on_inapplicable: str = "warn") -> ElectronAllocation:
@@ -1421,7 +1559,41 @@ class Word:
         _save_ccs_visualization(self, path, **kwargs)
 
     def __repr__(self) -> str:
-        return "Word([" + ", ".join(repr(t) for t in self.tokens) + "])"
+        return f"{type(self).__name__}([{', '.join(map(repr, self.tokens))}])"
+
+
+class Word(_ConstructionWord[CoreTokenType]):
+    """A finite word over the core alphabet A."""
+
+    __slots__ = ()
+    _alphabet = "core"
+
+    def __init__(self, tokens: Iterable[CoreTokenType] = ()) -> None:
+        tokens = tuple(tokens)
+        if not all(isinstance(t, CoreTokenType) for t in tokens):
+            raise TypeError("Word may contain only Nuc, Ele, and Con tokens")
+        self.tokens = tokens
+
+    def append(self, token: CoreTokenType) -> "Word":
+        if not isinstance(token, CoreTokenType):
+            raise TypeError("Word may contain only Nuc, Ele, and Con tokens")
+        return Word(self.tokens + (token,))
+
+
+class ExtendedWord(_ConstructionWord[ExtendedTokenType]):
+    """A finite word over the S2.6 alphabet of core and edit tokens."""
+
+    __slots__ = ()
+    _alphabet = "extended"
+
+    def __init__(self, tokens: Iterable[ExtendedTokenType] = ()) -> None:
+        tokens = tuple(tokens)
+        if not all(isinstance(t, ExtendedTokenType) for t in tokens):
+            raise TypeError("ExtendedWord may contain only core or S2.6 edit tokens")
+        self.tokens = tokens
+
+    def append(self, token: ExtendedTokenType) -> "ExtendedWord":
+        return ExtendedWord(self.tokens + (token,))
 
 
 # ---------------------------------------------------------------------------
@@ -1473,7 +1645,7 @@ def completion_plan(state: ExecutionState) -> tuple[CompletionInfo, ...]:
     result = []
     form = state.form
 
-    for address, nucleus in enumerate(state.address_table):
+    for address, nucleus in state.iter_addressed_nuclei():
         incident = [
             edge
             for edge in form.allocated_connections
@@ -1489,7 +1661,7 @@ def completion_plan(state: ExecutionState) -> tuple[CompletionInfo, ...]:
             continue
 
         b = form.assigned_electrons(nucleus) - _core_count(nucleus.identity)
-        u = state.reservations[address]
+        u = state.reservation_at(address)
         E = b - u - B
 
         eligible = (0 <= b <= 8) and (0 <= u <= b) and (E >= 0)
@@ -1911,10 +2083,10 @@ def _visual_source(obj, *, view: str = "auto", order=None):
     if view not in {"auto", "constitution", "allocation"}:
         raise ValueError("view must be 'auto', 'constitution', or 'allocation'")
 
-    if isinstance(obj, (Word, PracticalWord)):
+    if isinstance(obj, (Word, ExtendedWord, PracticalWord)):
         state = obj.replay_state()
         source = state.form
-        default_order = state.address_table
+        default_order = (nucleus for _, nucleus in state.iter_addressed_nuclei())
     elif isinstance(obj, ElectronAllocation):
         source = obj
         default_order = tuple(obj.nuclei)
@@ -1923,7 +2095,7 @@ def _visual_source(obj, *, view: str = "auto", order=None):
         default_order = tuple(obj.nuclei)
     else:
         raise TypeError("visualization supports Constitution, ElectronAllocation, "
-                        "Word, and PracticalWord")
+                        "Word, ExtendedWord, and PracticalWord")
 
     if order is None:
         display_order = tuple(default_order)
@@ -2977,8 +3149,14 @@ __all__ = [
     "Nuc",
     "Ele",
     "Con",
+    "Rem",
+    "Sub",
+    "Del",
+    "Trf",
+    "Adj",
     "ExecutionState",
     "Word",
+    "ExtendedWord",
     # S4
     "End",
     "CompletionInfo",

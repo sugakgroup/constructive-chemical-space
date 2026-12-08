@@ -33,6 +33,7 @@ jobs:
           python -m pytest -q \
             tests/test_s1_formal.py \
             tests/test_s2_replay.py \
+            tests/test_extended_word.py \
             tests/test_s3_coverage.py \
             tests/test_s4_practical.py
 

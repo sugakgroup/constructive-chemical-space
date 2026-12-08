@@ -6,7 +6,7 @@ CCS distinguishes **constitution**, **electron allocation**, and **construction*
 
 - Constitution: nuclear identities, direct connections and total electron count, `M = (C_X, S, N_e)`.
 - Electron allocation: electrons assigned to nuclei, allocation at each connection endpoint, and unassigned electrons.
-- Construction: finite words over `Nuc`, `Ele` and `Con`, with optional practical operations.
+- Construction: core words over `Nuc`, `Ele` and `Con`, extended words for editing a form, and practical words for macros and hydrogen completion.
 
 The authoritative formal definitions are in the manuscript's Supporting Information (SI Sections S1–S4). Worked examples and the fixed-index `W(D)` convention are in SI Section S5. Neither nucleus indices nor construction histories are intrinsic molecular identity fields.
 
@@ -45,7 +45,7 @@ assert constitution.num_electrons == 10
 
 `Nuc(X, n=None, u=0)` installs a nucleus with `n` assigned electrons (default `Z(X)`), **not** a formal charge. `Con(i, j, ai, aj)` uses temporary nucleus addresses and contributes a direct connection if applicable; an inapplicable `Con` is a complete no-op. `Ele()` adds an unassigned electron.
 
-Both `Word.replay()` and `PracticalWord.replay()` accept `on_inapplicable`.
+`Word.replay()`, `ExtendedWord.replay()` and `PracticalWord.replay()` accept `on_inapplicable`.
 The default (`"warn"`) reports a skipped operation and continues. Use
 `word.replay(on_inapplicable="error")` to stop at the first such operation,
 or `word.replay(on_inapplicable="silent")` when skipped operations are intentional.
@@ -61,6 +61,27 @@ assert a == b
 ~~~
 
 For any well-formed electron-allocation form `D`, `D.to_word(order=...)` constructs a replay witness. Supply an explicit sequence of the *same nuclei* when token-order reproducibility matters; omitting `order` gives a valid but not canonically indexed witness. `PracticalWord` supports finite macros and a terminal `End` operation for deterministic explicit-hydrogen completion. See the [specification mapping](SPECIFICATION.md) for the API and operation contracts.
+
+## Edit a form with an extended word
+
+`ExtendedWord` accepts the three core tokens plus `Rem` (remove an isolated nucleus), `Sub` (subtract an unassigned electron), `Del` (delete a connection), `Trf` (transfer electrons) and `Adj` (replace endpoint allocations). Addresses are issued once. Removing a nucleus leaves a gap, and each new `Nuc` receives the next address.
+
+~~~python
+from constructive_chemical_space import Con, ExtendedWord, Nuc, Rem
+
+prefix = ExtendedWord([Nuc("H"), Nuc("He"), Rem(-1), Nuc("H")])
+word = prefix.append(Con(0, -1, 1, 1))  # -1 resolves to address 2
+state = word.replay_state(on_inapplicable="error")
+assert state.m == 3 and state.num_nuclei == 2
+assert state.resolve_address(1) is None
+assert state.resolve_address(-1) is state.resolve_address(2)
+assert len(state.form.connections) == 1
+assert state.form.num_electrons == 2
+~~~
+
+`Trf(p, q, k)` accepts `None` for the unassigned-electron pool at either end. `Adj(i, j, 0, 0)` retains the connection with zero allocation at both endpoints. See the [extended replay rules](SPECIFICATION.md#extended-construction-words-s26).
+
+To follow p-cresol bromination atom by atom, open the [executed reaction notebook](examples/reactions/p_cresol_bromination.ipynb). It replays 35 tokens to build p-cresol and Br₂, then traces 20 edits through eight stages to 2-bromo-4-methylphenol and HBr. At each stage it checks the connections, endpoint allocations and assignment imbalances against the numbered reaction scheme.
 
 ## Count and enumerate electron allocations
 
@@ -81,7 +102,7 @@ The extension can also enumerate individual allocations with optional Lewis cons
 
 CCS connection and allocation data are not conventional bond orders. The derived assignment imbalance `q_v = Z(X(v)) - n_v` is **not** automatically a Lewis formal charge or an oxidation state. RDKit conversion (`to_rdkit_mol`, `to_smiles`) is an explicitly non-normative, potentially lossy projection.
 
-`Constitution`, `ElectronAllocation`, `Word` and `PracticalWord` support `show()`, `to_svg()`, `to_png()` and `save(path)` when visualization dependencies are installed.
+`Constitution`, `ElectronAllocation`, `Word`, `ExtendedWord` and `PracticalWord` support `show()`, `to_svg()`, `to_png()` and `save(path)` when visualization dependencies are installed.
 
 ~~~python
 form.show()                                    # IPython/Jupyter
